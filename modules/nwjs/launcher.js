@@ -202,16 +202,18 @@ function launch(gamePath, gameFolder, gameArgs, gameName="game", ui) {
 
     // Protection helpers
 
-    function readOrInitPackageJson(pkgPath) {
-        if (fs.existsSync(pkgPath)) {
-            try {
-                return JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-            } catch {
-                // fall through to fresh init if unreadable
+    function readPackageJson(pkgPath) {
+        if (!fs.existsSync(pkgPath)) return { exists: false, data: null, error: null };
+        try {
+            const text = fs.readFileSync(pkgPath, "utf-8").replace(/^\uFEFF/, "");
+            const data = JSON.parse(text);
+            if (!data || typeof data !== "object" || Array.isArray(data)) {
+                throw new Error("package.json is not an object");
             }
+            return { exists: true, data, error: null };
+        } catch (error) {
+            return { exists: true, data: null, error };
         }
-        // Create a minimal package.json if missing or invalid
-        return { name: "Game" };
     }
 
     function writePackageJson(pkgPath, pkgObj) {
@@ -281,16 +283,26 @@ function launch(gamePath, gameFolder, gameArgs, gameName="game", ui) {
 
     function applyProtection(folderPath) {
         const pkgPath = path.join(folderPath, "package.json");
-        const pkg = readOrInitPackageJson(pkgPath);
+        const { exists, data, error } = readPackageJson(pkgPath);
+
+        if (error) {
+            console.warn(`Skipping protection: cannot read ${pkgPath}:`, error.message);
+            return;
+        }
+
+        const pkg = exists ? data : { name: "Game" };
+        let changed = !exists;
 
         // Set bg-script = 'bg.js'
-        pkg["bg-script"] = "bg.js";
+        if (pkg["bg-script"] !== "bg.js") {
+            pkg["bg-script"] = "bg.js";
+            changed = true;
+        }
 
-        // Ensure devtools aren't disabled via chromium-args
-        ensureChromiumArgsField(pkg);
-        removeChromiumArg(pkg, "--disable-devtools", { allowValue: true });
+        if (ensureChromiumArgsField(pkg)) changed = true;
+        if (removeChromiumArg(pkg, "--disable-devtools", { allowValue: true })) changed = true;
 
-        writePackageJson(pkgPath, pkg);
+        if (changed) writePackageJson(pkgPath, pkg);
 
         // Copy protection scripts next to package.json (root of gameFolder)
         const base = path.join(
@@ -491,15 +503,17 @@ function launch(gamePath, gameFolder, gameArgs, gameName="game", ui) {
 
     // Check package.json in the game directory for a name; if there isn't one then give it one
     const packageJsonPath = path.join(gameFolder, "package.json");
-    if (fs.existsSync(packageJsonPath)) {
-        try {
-            const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"));
-            if (!packageJson.name || !String(packageJson.name).trim()) {
+    {
+        const { data: packageJson, error } = readPackageJson(packageJsonPath);
+        if (error) {
+            console.warn(`Cannot set name in ${packageJsonPath}:`, error.message);
+        } else if (packageJson && (!packageJson.name || !String(packageJson.name).trim())) {
+            try {
                 packageJson.name = gameName;
-                fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 4));
+                writePackageJson(packageJsonPath, packageJson);
+            } catch (e) {
+                console.warn(`Failed setting name in ${packageJsonPath}:`, e.message);
             }
-        } catch {
-            // ignore malformed package.json here
         }
     }
 
@@ -517,7 +531,7 @@ function launch(gamePath, gameFolder, gameArgs, gameName="game", ui) {
                 pkg = null;
             }
         } else {
-            pkg = readOrInitPackageJson(packageJsonPath);
+            pkg = { name: "Game" };
         }
 
         if (pkg) {
